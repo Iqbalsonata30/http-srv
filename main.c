@@ -55,6 +55,8 @@ ParseResult parse_host(const char *host,uint8_t fields[4]){
       fields[pos++] = val;
       val = 0;
       digit_len = 0;
+    }else{
+      return PARSE_ERR_INVALID_IPV4;
     }
   }
 
@@ -96,7 +98,6 @@ ParseResult parse_ipv4(char *addr,uint8_t ip[4],uint16_t *port){
 ParseResult parse_addr(char *addr){
   IPv4 ipv4 = {0};
   IPAddress ipaddr = {0};
-
   uint32_t u32_host; 
 
   int rc = parse_ipv4(addr,ipv4.fields,&ipv4.port);
@@ -113,8 +114,6 @@ ParseResult parse_addr(char *addr){
   ipaddr.addr = htonl(u32_host);
   return PARSE_OK;
 }
-
-
 
 
 int main(void){

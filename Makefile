@@ -1,5 +1,5 @@
 build: 
-		@cc -Wall -Wextra -o ./bin/main main.c
+		@cc -Wall -Wextra -g -o  ./bin/main main.c 
 
 run:  build
 	@./bin/main
