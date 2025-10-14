@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <arpa/inet.h>
 #include <unistd.h>
@@ -11,21 +12,21 @@
 #define COLON ':'
 #define HTTP_NAME "HTTP/"
 #define HTTP_NAME_LENGTH 5
+
 #define handle_error(msg) \
   do{                     \
     perror(msg);          \
     exit(1);              \
   }while(0) 
 
+#define handle_parse_error(msg) \
+do{                     \
+  fprintf(stderr,msg);          \
+  exit(1);              \
+}while(0) 
 
 int last_index_bytes(char *str,char delimiter){
   for(int i = strlen(str); i >= 0; i--)
-    if(str[i] == delimiter) return i;
-  return -1;
-}
-
-int first_index_bytes(char *str,char delimiter){
-  for(size_t i = 0; i < strlen(str);++i)
     if(str[i] == delimiter) return i;
   return -1;
 }
@@ -64,8 +65,58 @@ typedef enum {
   PARSE_HEADER_ERR_URI_TOO_LONG,
   PARSE_HEADER_ERR_INVALID_HTTP_NAME,
   PARSE_HEADER_ERR_UNSUPPORTED_VERSION,
-
 }ParseHeaderResult;
+
+typedef struct{
+  char *key;
+  char *value;
+}HTTPHeader;
+
+typedef struct{
+  HTTPHeader *items;
+  size_t count;
+  size_t capacity;
+}Headers;
+
+typedef struct{
+  char *method;
+  char *path;
+  HTTPHeader *headers;
+  size_t headers_len;
+}Request;
+
+#define header_append(headers,key,value)                                              \
+do{                                                                                   \
+  if(headers.count >= headers.capacity) {                                               \
+    if(headers.capacity == 0)                                                        \
+      headers.capacity = 256;                                                         \
+    else                                                                             \
+      headers.capacity *= 2;                                                          \
+  } \
+  headers.items = realloc(headers.items,headers.capacity * sizeof(*headers.items));   \
+  headers.items[headers.count].key = strdup(key);                                     \
+  headers.items[headers.count].value = strdup(value);                                 \
+  headers.count++;                                                                    \
+}while(0)
+
+#define header_free(headers)                                                        \
+do{                                                                                 \
+  for(size_t i = 0; i < header.count; ++i){                                         \
+    free(headers.items[i].key);                                                     \
+    free(headers.items[i].value);                                                   \
+  }                                                                                 \
+  free(headers.items);                                                              \
+  headers.count = 0;                                                                \
+  headers.capacity = 0;                                                             \
+}while(0);
+
+const char *header_get(Headers *headers,const char *key) {
+  for(size_t i =0; i < headers->count; ++i){
+    if(strcmp(headers->items[i].key,key) == 0)
+      return headers->items[i].value;
+  }
+  return NULL;
+}
 
 //TODO localhost,ipv6,registered_name;
 ParseResult parse_host(const char *host,uint8_t fields[4]){
@@ -149,7 +200,7 @@ char *read_line(char *msg,char **nextptr){
   char *start = msg;
   char *end = msg;
 
-  if(*end == '\0') return NULL;
+  if(*end == '\0' || *end == '\r' || *end == '\n') return NULL;
 
   while(*end != '\r' && *end != '\0')
     end++;
@@ -172,58 +223,139 @@ char *read_line(char *msg,char **nextptr){
 
 ParseHeaderResult parse_request_line(char *fl,RequestLine *rl){
   char *method = strsep(&fl," ");
-  if(!method) return PARSE_HEADER_ERR_INVALID_METHOD;
+  if(!method) 
+    return PARSE_HEADER_ERR_INVALID_METHOD;
+
   size_t method_len = strlen(method);
 
   rl->method = (char *)malloc(method_len + 1);
-  if(!rl->method) 
-    assert(rl->method != NULL && "failed to malloc method");
+  assert(rl->method != NULL && "failed to malloc method");
 
   memcpy(rl->method,method,method_len);
   rl->method[method_len] = '\0';
 
   char *path = strsep(&fl," ");
-  if(!path) return PARSE_HEADER_ERR_MISSING_PATH;
+  if(!path) 
+    return PARSE_HEADER_ERR_MISSING_PATH;
 
   size_t path_len = strlen(path);
-  if (path_len > 255) return PARSE_HEADER_ERR_URI_TOO_LONG;
+  if (path_len > 255) 
+    return PARSE_HEADER_ERR_URI_TOO_LONG;
 
   rl->path = (char *)malloc(path_len + 1);
-  if(!rl->path)
-    assert(rl->path != NULL && "failed to malloc path");
+  assert(rl->path != NULL && "failed to malloc path");
 
   memcpy(rl->path,path,path_len);
   rl->path[path_len] = '\0';
 
   char *http_name = strstr(fl, HTTP_NAME);
-  if(!http_name) return PARSE_HEADER_ERR_INVALID_HTTP_NAME;
+  if(!http_name) 
+    return PARSE_HEADER_ERR_INVALID_HTTP_NAME;
 
   char *proto_version;
   rl->major = strtol(fl+HTTP_NAME_LENGTH,&proto_version,10);
 
-  if (*proto_version != '.') return PARSE_HEADER_ERR_UNSUPPORTED_VERSION;
+  if (*proto_version != '.') 
+    return PARSE_HEADER_ERR_UNSUPPORTED_VERSION;
 
   rl->minor = strtol(++proto_version, NULL, 10);
-
-  if (rl->major != 1) return PARSE_HEADER_ERR_UNSUPPORTED_VERSION;
+  if (rl->major != 1) 
+    return PARSE_HEADER_ERR_UNSUPPORTED_VERSION;
 
   return PARSE_HEADER_OK;
 }
 
-void read_request(char *req){
-  // GET / HTTP/1.1
+bool valid_host_token[256] = {
+  ['0'] = true, ['1'] = true, ['2'] = true, ['3'] = true, ['4'] = true,
+  ['5'] = true, ['6'] = true, ['7'] = true, ['8'] = true, ['9'] = true,
+
+  ['a'] = true, ['b'] = true, ['c'] = true, ['d'] = true, ['e'] = true, ['f'] = true,
+  ['g'] = true, ['h'] = true, ['i'] = true, ['j'] = true, ['k'] = true, ['l'] = true,
+  ['m'] = true, ['n'] = true, ['o'] = true, ['p'] = true, ['q'] = true, ['r'] = true,
+  ['s'] = true, ['t'] = true, ['u'] = true, ['v'] = true, ['w'] = true, ['x'] = true,
+  ['y'] = true, ['z'] = true,
+
+  ['A'] = true, ['B'] = true, ['C'] = true, ['D'] = true, ['E'] = true, ['F'] = true,
+  ['G'] = true, ['H'] = true, ['I'] = true, ['J'] = true, ['K'] = true, ['L'] = true,
+  ['M'] = true, ['N'] = true, ['O'] = true, ['P'] = true, ['Q'] = true, ['R'] = true,
+  ['S'] = true, ['T'] = true, ['U'] = true, ['V'] = true, ['W'] = true, ['X'] = true,
+  ['Y'] = true, ['Z'] = true,
+  
+  [':'] = true, ['.'] = true, ['~'] = true, ['-'] = true, ['_'] = true,
+
+  };
+
+// 127.0.0.1:9090 localhost:9090 example.com
+bool valid_host_header(const char *host){
+  size_t host_len = strlen(host);
+  if(host_len >= 256) return false;
+
+  for(size_t i = 0; i < host_len; ++i){
+    if(!valid_host_token[(unsigned char) host[i]]) return false;
+  }
+
+  return true;
+}
+
+void parse_header(Request* request,char *req){
+  Headers headers = {0};
   RequestLine *rl = (RequestLine *)malloc(sizeof(RequestLine));
-  if(!rl){
-    fprintf(stderr,"failed to malloc rl");
+  assert(rl != NULL && "failed to malloc rl");
+
+  char *fl = read_line(req,&req);
+  if (!fl) {
+    free(rl);
+    fprintf(stderr, "fl :null");
+  }
+
+  ParseHeaderResult rc = parse_request_line(fl,rl);
+  if (rc != PARSE_HEADER_OK){
+    free(rl);
+    fprintf(stderr,"failed to parse request_line");
+  }
+
+  char *line;
+  while((line = read_line(req,&req)) != NULL){
+    char *colon = strchr(line,':');
+    assert(colon != NULL && "Invalid HTTP Header");
+    *colon = '\0';
+
+    char *key = line;
+    if (strchr(key, ' ') || strchr(key, '\t'))
+      fprintf(stderr,"Invalid HTTP Header Key");
+
+    char *value = colon + 2;
+    header_append(headers,key,value);
+    free(line);
+  }
+
+  // TODO: Multiple Host
+  const char *host = header_get(&headers,"Host");
+  if(!valid_host_header(host)){
+    fprintf(stderr,"Invalid Host Header\n");
     exit(1);
   }
 
-  char *fl = read_line(req,&req);
-  if (!fl) fprintf(stderr, "fl :null");
 
-  parse_request_line(fl,rl);
-  printf("method: %s\npath: %s\nmajor: %d\n minor: %d\n",rl->method,rl->path,rl->major,rl->minor);
+  request->method = rl->method;
+  request->path = rl->path;
+
+  free(rl);
+}
+
+void read_request(char *req){
+  Request request = {0};
+  parse_header(&request,req);
+  printf("method : %s\n",request.method);
   
+
+  if(strncmp(request.method,"GET",sizeof(&request.method)) == 0){
+    if(strncmp(request.path,"/",sizeof(&request.path)) == 0){
+      printf("Hello World\n");
+    }else if(strncmp(request.path,"/test",sizeof(&request.path)) == 0){
+      printf("You'are in path test\n");
+    }
+  }
 }
 
 void listen_and_serve(char *addr){
@@ -232,17 +364,17 @@ void listen_and_serve(char *addr){
 
   switch(rc){
     case PARSE_ERR_LEADING_ZERO:
-      handle_error("error: IPAddress octet leading by zero ");
+      handle_parse_error("error: IPAddress octet leading by zero\n");
     case PARSE_ERR_DIGIT_GT_255:
-      handle_error("error: IPv4 address greater than 255");
+      handle_parse_error("error: IPv4 address greater than 255\n");
     case PARSE_ERR_INVALID_IPV4:
-      handle_error("error: Invalid IPv4 address");
+      handle_parse_error("error: Invalid IPv4 address\n");
     case PARSE_ERR_INVALID_PORT:
-      handle_error("error: Invalid port");
+      handle_parse_error("error: Invalid port\n");
     case PARSE_ERR_MISSING_PORT:
-      handle_error("error: Missing port");
+      handle_parse_error("error: Missing port\n");
     case PARSE_ERR_HOST_TOO_LONG:
-      handle_error("error: Host too long");
+      handle_parse_error("error: Host too long\n");
     default:
       break;
   }
@@ -281,14 +413,13 @@ void listen_and_serve(char *addr){
     printf("accepted connection\n");
     read(cfd,buf,sizeof(buf));
     read_request(buf);
-    close(cfd);
   }
   close(sfd);
 }
 
 int main(void){
-  printf("server is listening on port 1234\n");
-  listen_and_serve("127.0.0.1:1234");
+  printf("server is listening on port 9090\n");
+  listen_and_serve("127.0.0.1:9090");
   return 0;
 }
 
